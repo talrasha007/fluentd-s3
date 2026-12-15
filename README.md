@@ -28,10 +28,14 @@ logging:
   options:
     fluentd-address: "127.0.0.1:24224"
     fluentd-async: "true"
-    fluentd-buffer-limit: "16777216"
+    fluentd-buffer-limit: "16384"
     fluentd-retry-wait: "1s"
+    mode: "non-blocking"
+    max-buffer-size: "4m"
     tag: "xray"
 ```
+
+`fluentd-buffer-limit` 限制驱动异步队列中的日志条数。Docker 另有 `4m` 的非阻塞缓冲区，缓冲区满时丢弃新日志，避免阻塞应用。
 
 从 Fluent Bit 切换时，先让旧服务排空积压，再停用旧服务和定时重启任务，释放 24224 端口。保留旧数据卷直到确认上传完成。新服务使用独立卷，不能续传 Fluent Bit 的队列或 multipart 任务。新文件解压后是原始文本，下游如果依赖 JSON 中的 `timestamp` 或 `log` 字段，需要同步调整。
 
