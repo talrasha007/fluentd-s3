@@ -1,6 +1,6 @@
 services:
-  fluntd-s3:
-    image: ghcr.io/talrasha007/fluntd-s3:latest
+  fluentd-s3:
+    image: ghcr.io/talrasha007/fluentd-s3:latest
     network_mode: host
     restart: always
     environment:
@@ -21,7 +21,7 @@ services:
       TYPE: "${TYPE:?TYPE required}"
       S3_KEY: "xray-logs/year={YYYY}/month={MM}/day={DD}/hour={HOUR}/type={TYPE}/host={HOST_NAME}/{UUID}.gz"
     volumes:
-      - fluntd-s3-data:/data
+      - fluentd-s3-data:/data
     logging:
       driver: json-file
       options:
@@ -29,4 +29,4 @@ services:
         max-file: "4"
 
 volumes:
-  fluntd-s3-data:
+  fluentd-s3-data:

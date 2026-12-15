@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "fluntd-s3"
+name = "fluentd-s3"
 version = "0.1.0"

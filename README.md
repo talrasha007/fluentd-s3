@@ -1,4 +1,4 @@
-# fluntd-s3
+# fluentd-s3
 
 用 Rust 接收 Docker `fluentd` 日志，将每条记录的 `log` 字段流式压缩到本地 gzip 文件。达到压缩大小或 UTC 时间边界时关闭文件，由独立线程按顺序上传到 S3。每个文件只用一次 PutObject，失败时重试整个文件。
 
@@ -17,7 +17,7 @@ TYPE=example
 
 ```sh
 docker compose -f compose.example.yml up -d
-docker compose -f compose.example.yml logs -f fluntd-s3
+docker compose -f compose.example.yml logs -f fluentd-s3
 ```
 
 应用容器沿用 Docker 的日志驱动配置。示例使用宿主机网络，接收端仅监听回环地址。保持异步模式，避免采集端重启影响应用启动。
@@ -80,6 +80,7 @@ xray-logs/year={YYYY}/month={MM}/day={DD}/hour={HOUR}/type={TYPE}/host={HOST_NAM
 - 时间宏使用接收端创建文件时的 UTC 时间。`{YYYY}` 为四位年份，`{YY}`、`{MM}`、`{DD}`、`{HOUR}`、`{MINUTE}`、`{SECOND}` 均为两位数字。延迟送达的日志进入接收时段。
 - 每个文件生成一个 `{UUID}`，同一模板中多次引用取相同值。其他 `{名称}` 读取进程环境变量，缺失或为空时启动失败。模板开头的斜线会移除。
 - 对象键在创建时写入本地，重试和重启都沿用原值。**请自行保证唯一性**，尤其是同一时间段内按大小切出的多个文件。不会自动追加后缀。同名 PUT 可能覆盖已有对象。
+- 端点和对象键不能包含单独的 `.` 或 `..` 路径段，以免 curl 在签名前改写路径。文件名中的点不受影响。
 - 重启后使用当前端点和桶。切换目的地前应先排空旧队列。
 
 ## 收集与故障行为
@@ -105,8 +106,8 @@ cargo build --release --locked
 Linux Docker 端到端测试使用本机模拟 S3，检查 Docker 日志驱动、ACK、gzip 内容、签名、失败重试、删除和重启续传。
 
 ```sh
-docker build -t fluntd-s3:test .
+docker build -t fluentd-s3:test .
 python3 tests/e2e.py
 ```
 
-[GitHub Actions](.github/workflows/image.yml) 在 main 推送、PR 和 Release 发布时执行测试。仅发布 Release 且测试通过后，才会用 `GITHUB_TOKEN` 推送 `linux/amd64` 和 `linux/arm64` 镜像到 `ghcr.io/talrasha007/fluntd-s3`，标签为 Release 的 Git 标签和 `latest`。
+[GitHub Actions](.github/workflows/image.yml) 在 main 推送、PR 和 Release 发布时执行测试。仅发布 Release 且测试通过后，才会用 `GITHUB_TOKEN` 推送 `linux/amd64` 和 `linux/arm64` 镜像到 `ghcr.io/talrasha007/fluentd-s3`，标签为 Release 的 Git 标签和 `latest`。

@@ -22,7 +22,7 @@ jobs:
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
-      - run: docker build -t fluntd-s3:test .
+      - run: docker build -t fluentd-s3:test .
       - run: python3 tests/e2e.py
 
   publish:
@@ -44,7 +44,7 @@ jobs:
       - uses: docker/metadata-action@v6
         id: meta
         with:
-          images: ghcr.io/${{ github.repository }}
+          images: ghcr.io/${{ github.repository_owner }}/fluentd-s3
           tags: |
             type=ref,event=tag
             type=raw,value=latest

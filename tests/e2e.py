@@ -12,7 +12,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-IMAGE = "fluntd-s3:test"
+IMAGE = "fluentd-s3:test"
 REQUESTS = queue.Queue()
 
 

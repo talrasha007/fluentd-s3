@@ -121,6 +121,14 @@ fn date(seconds: u64) -> (u64, usize, u64) {
     unreachable!()
 }
 
+// SigV4 requires curl's normal URL handling. Never silently rewrite an S3 key.
+pub fn check_path(path: &str) -> io::Result<()> {
+    if path.split('/').any(|segment| matches!(segment, "." | "..")) {
+        return Err(invalid("S3 paths cannot contain . or .. segments"));
+    }
+    Ok(())
+}
+
 pub fn expand(template: &str, now: u64, id: &str) -> io::Result<String> {
     let (year, month, day) = date(now);
     let mut key = String::new();
@@ -147,6 +155,7 @@ pub fn expand(template: &str, now: u64, id: &str) -> io::Result<String> {
         rest = suffix;
     }
     key.push_str(rest);
+    check_path(&key)?;
     if rest.contains('}') || key.is_empty() || key.len() > 1024 || key.ends_with('/') {
         return Err(invalid(
             "invalid S3_KEY (expected a file key of 1..1024 bytes)",
@@ -176,9 +185,11 @@ mod tests {
             "id",
         )
         .unwrap();
-        assert_eq!(key, "2024/24/02/29/235959/fluntd-s3/id-id");
+        assert_eq!(key, "2024/24/02/29/235959/fluentd-s3/id-id");
         assert_eq!(date(1709251200), (2024, 3, 1));
         assert!(expand("{MISSING_VAR_9123}", 0, "").is_err());
         assert!(expand("{UUID", 0, "").is_err());
+        assert!(expand("logs/../file.gz", 0, "").is_err());
+        assert!(expand("logs/./file.gz", 0, "").is_err());
     }
 }

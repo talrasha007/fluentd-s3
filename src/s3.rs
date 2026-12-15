@@ -4,7 +4,11 @@ use std::{
     process::{Command, Stdio},
 };
 
-use crate::{config::required, invalid, spool::Job};
+use crate::{
+    config::{check_path, required},
+    invalid,
+    spool::Job,
+};
 
 pub struct S3 {
     base: String,
@@ -14,6 +18,7 @@ pub struct S3 {
 
 fn base_url(endpoint: &str, bucket: &str, region: &str, path_style: bool) -> io::Result<String> {
     let endpoint = endpoint.trim_end_matches('/');
+    check_path(endpoint)?;
     let (scheme, rest) = endpoint
         .split_once("://")
         .ok_or_else(|| invalid("invalid S3_ENDPOINT"))?;
@@ -94,6 +99,8 @@ impl S3 {
     }
 
     fn put_with(&self, job: &Job, command: &mut Command) -> io::Result<()> {
+        // Queued keys can predate the startup validation.
+        check_path(&job.key)?;
         let url = format!("{}/{}", self.base, encode(&job.key));
         let mut child = command
             .args([
@@ -101,7 +108,6 @@ impl S3 {
                 "--silent",
                 "--show-error",
                 "--globoff",
-                "--path-as-is",
                 "--connect-timeout",
                 "10",
                 "--max-time",
@@ -175,6 +181,8 @@ mod tests {
                 read -r line
                 test "$line" = 'user = "id:secret"' || exit 1
                 case "$*" in *secret*) exit 2;; esac
+                case "$*" in *--path-as-is*) exit 43;; esac
+                case "$*" in *"--aws-sigv4 aws:amz:region:s3"*) ;; *) exit 4;; esac
                 case "$*" in
                     *"--upload-file /data/file/ready.gz --url https://example.org/bucket/log%20name.gz") ;;
                     *) exit 3;;
@@ -210,6 +218,7 @@ mod tests {
             "year%3D2026/a%20%2B%23%25/%E5%85%83.gz"
         );
         assert!(base_url("file:///tmp", "logs", "auto", true).is_err());
+        assert!(base_url("https://example.org/a/../b", "logs", "auto", true).is_err());
         assert!(quote("abc\nurl=x").is_err());
         Ok(())
     }
