@@ -110,4 +110,4 @@ docker build -t fluentd-s3:test .
 python3 tests/e2e.py
 ```
 
-[GitHub Actions](.github/workflows/image.yml) 在 main 推送、PR 和 Release 发布时执行测试。仅发布 Release 且测试通过后，才会用 `GITHUB_TOKEN` 推送 `linux/amd64` 和 `linux/arm64` 镜像到 `ghcr.io/talrasha007/fluentd-s3`，标签为 Release 的 Git 标签和 `latest`。
+[GitHub Actions](.github/workflows/image.yml) 仅在发布 GitHub Release 时运行。测试通过后，工作流使用 `GITHUB_TOKEN` 将 `linux/amd64` 和 `linux/arm64` 镜像推送到 `ghcr.io/talrasha007/fluentd-s3`，标签为 Release 的 Git 标签和 `latest`。

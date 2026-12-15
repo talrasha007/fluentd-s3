@@ -1,9 +1,6 @@
 name: Test and publish image
 
 on:
-  push:
-    branches: [main]
-  pull_request:
   release:
     types: [published]
 
@@ -26,7 +23,6 @@ jobs:
       - run: python3 tests/e2e.py
 
   publish:
-    if: github.event_name == 'release'
     needs: test
     runs-on: ubuntu-latest
     permissions:
