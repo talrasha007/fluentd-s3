@@ -1,10 +1,18 @@
 # fluentd-s3
 
-用 Rust 接收 Docker `fluentd` 日志，将每条记录的 `log` 字段流式压缩到本地 gzip 文件。达到压缩大小或 UTC 时间边界时关闭文件，由独立线程按顺序上传到 S3。每个文件只用一次 PutObject，失败时重试整个文件。
+English | [简体中文](README_CN.md)
 
-## 用 Docker Compose 部署
+A lightweight Rust service that collects logs from Docker’s `fluentd` logging driver, compresses them with gzip, and uploads them to S3.
 
-在 Linux 主机上使用 [compose.example.yml](compose.example.yml)。在同目录创建仅部署用户可读的 `.env`，填入自己的配置。访问密钥需要目标桶对应前缀的 `s3:PutObject` 权限。
+**Low memory use under load.** In a local stress test with uploads paused, fluentd-s3 processed one million 1 KiB log messages and filled the default eight-file queue. The queue used **less than 2 KiB of memory**. Compressed logs stay on disk, so the queue holds only file paths and S3 object keys.
+
+> The test ran on macOS ARM64 with the example key template and simulated hourly rotation. The queue structure and its storage for entries, paths, and keys totaled 1,624 bytes. This measures queue metadata only. Total process memory also includes gzip buffers, network connections, and log batches in progress.
+
+The service streams each record’s `log` field into a local gzip file. It closes the file when it reaches the compressed size limit or the next UTC rotation boundary. A dedicated thread uploads files in order, using one PutObject request per file and retrying the entire file on failure.
+
+## Deploy with Docker Compose
+
+On a Linux host, save [compose.example.yml](compose.example.yml) and create a `.env` file alongside it. Restrict read access to the deployment user. Provide credentials with `s3:PutObject` permission for the target bucket prefix.
 
 ```dotenv
 AWS_ACCESS_KEY_ID=your-access-key
@@ -20,7 +28,7 @@ docker compose -f compose.example.yml up -d
 docker compose -f compose.example.yml logs -f fluentd-s3
 ```
 
-应用容器沿用 Docker 的日志驱动配置。示例使用宿主机网络，接收端仅监听回环地址。保持异步模式，避免采集端重启影响应用启动。
+Add the following logging configuration to your application service. The example collector uses host networking and listens only on the loopback interface. Keep asynchronous logging enabled so applications can start while the collector is restarting.
 
 ```yaml
 logging:
@@ -35,70 +43,74 @@ logging:
     tag: "xray"
 ```
 
-`fluentd-buffer-limit` 限制驱动异步队列中的日志条数。Docker 另有 `4m` 的非阻塞缓冲区，缓冲区满时丢弃新日志，避免阻塞应用。
+`fluentd-buffer-limit` caps the number of log records in the driver’s asynchronous queue. Docker also maintains a separate `4m` non-blocking buffer. When that buffer fills up, Docker drops new logs to keep the application running.
 
-从 Fluent Bit 切换时，先让旧服务排空积压，再停用旧服务和定时重启任务，释放 24224 端口。保留旧数据卷直到确认上传完成。新服务使用独立卷，不能续传 Fluent Bit 的队列或 multipart 任务。新文件解压后是原始文本，下游如果依赖 JSON 中的 `timestamp` 或 `log` 字段，需要同步调整。
+### Migrate from Fluent Bit
 
-## S3 兼容存储
+Let Fluent Bit drain its backlog, then stop it and disable any scheduled restarts to free port 24224. Keep the old volume until you confirm that uploads have finished. fluentd-s3 uses a separate volume and cannot resume Fluent Bit queues or multipart uploads. The new files decompress to plain text. Update downstream consumers that expect JSON fields such as `timestamp` or `log`.
 
-设置 `S3_ENDPOINT` 为服务 URL，可带端口和路径前缀。桶名和对象路径分别由 `S3_BUCKET` 和 `S3_KEY` 提供。区域按服务商要求设置，参与 SigV4 签名。建议使用 HTTPS。
+## S3-compatible storage
+
+Set `S3_ENDPOINT` to the service URL, optionally including a port and path prefix. Supply the bucket name in `S3_BUCKET` and the object key in `S3_KEY`. Set `AWS_REGION` to the region your provider requires for SigV4 signing. Use HTTPS where possible.
 
 ```dotenv
-# 本机 MinIO
+# Local MinIO
 S3_ENDPOINT=http://127.0.0.1:9000
 AWS_REGION=us-east-1
 ```
 
 ```dotenv
-# Cloudflare R2，替换账户 ID
+# Cloudflare R2 — replace ACCOUNT_ID with your account ID
 S3_ENDPOINT=https://ACCOUNT_ID.r2.cloudflarestorage.com
 AWS_REGION=auto
 ```
 
-自定义端点默认使用 `https://endpoint/bucket/key`。若服务商要求 `https://bucket.endpoint/key`，请设置 `S3_FORCE_PATH_STYLE=false`。服务端需接受 SigV4 和 `UNSIGNED-PAYLOAD`。不会跟随 HTTP 重定向。
+Custom endpoints default to `https://endpoint/bucket/key`. Set `S3_FORCE_PATH_STYLE=false` if your provider requires `https://bucket.endpoint/key`. The service must accept SigV4 and `UNSIGNED-PAYLOAD`. The uploader does not follow HTTP redirects.
 
-## 环境变量
+## Environment variables
 
-| 变量 | 默认值 | 用途 |
+| Variable | Default | Description |
 | --- | --- | --- |
-| `LISTEN_ADDR` | `127.0.0.1:24224` | Forward TCP 监听地址 |
-| `DATA_DIR` | `/data` | 持久化目录，同一目录只允许一个进程使用。镜像以 UID/GID 10001 运行 |
-| `MAX_FILE_SIZE` | `192MB` | 压缩后轮转阈值。纯数字按字节计，KB、MB、GB 按 1024 进位 |
-| `MAX_FILES` | `8` | 本地日志文件总上限，包含正在写入、等待上传和上传中的文件 |
-| `ROTATION` | `hour` | `minute`、`hour` 或 `day`，对齐 UTC 整分、整点或零点 |
-| `GZIP_LEVEL` | `1` | zlib 压缩等级 0 到 9 |
-| `AWS_ACCESS_KEY_ID`、`AWS_SECRET_ACCESS_KEY` | 必填 | 签名凭据 |
-| `AWS_SESSION_TOKEN` | 空 | 临时凭据的令牌 |
-| `AWS_REGION` | `us-east-1` | 签名区域 |
-| `S3_BUCKET` | 必填 | 已创建的桶 |
-| `S3_ENDPOINT` | 空 | 为空时使用 AWS 区域端点 |
-| `S3_FORCE_PATH_STYLE` | 自动 | `true` 使用路径形式，`false` 使用桶名子域名。自定义端点或桶名含点时自动用路径形式 |
-| `S3_KEY` | 必填 | 完整对象键模板，包含文件名和扩展名 |
+| `LISTEN_ADDR` | `127.0.0.1:24224` | TCP address for Fluent Forward |
+| `DATA_DIR` | `/data` | Persistent storage directory. Only one process can use it at a time. The image runs as UID/GID 10001. |
+| `MAX_FILE_SIZE` | `192MB` | Rotate at this compressed size. Bare numbers mean bytes. KB, MB, and GB use powers of 1024. |
+| `MAX_FILES` | `8` | Maximum number of local files, including the active file, queued files, and any file being uploaded |
+| `ROTATION` | `hour` | Rotate at the start of each UTC `minute`, `hour`, or `day` |
+| `GZIP_LEVEL` | `1` | zlib compression level from 0 to 9 |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Required | Signing credentials |
+| `AWS_SESSION_TOKEN` | Empty | Session token for temporary credentials |
+| `AWS_REGION` | `us-east-1` | Signing region |
+| `S3_BUCKET` | Required | Name of an existing bucket |
+| `S3_ENDPOINT` | Empty | Defaults to the regional AWS endpoint |
+| `S3_FORCE_PATH_STYLE` | Automatic | `true` puts the bucket in the path. `false` uses a subdomain. Automatic mode uses the path for custom endpoints or bucket names containing dots. |
+| `S3_KEY` | Required | Complete object key template, including the filename and extension |
 
-示例中的对象键模板为
+### Object key template
+
+The Compose example uses this template.
 
 ```text
 xray-logs/year={YYYY}/month={MM}/day={DD}/hour={HOUR}/type={TYPE}/host={HOST_NAME}/{UUID}.gz
 ```
 
-- 时间宏使用接收端创建文件时的 UTC 时间。`{YYYY}` 为四位年份，`{YY}`、`{MM}`、`{DD}`、`{HOUR}`、`{MINUTE}`、`{SECOND}` 均为两位数字。延迟送达的日志进入接收时段。
-- 每个文件生成一个 `{UUID}`，同一模板中多次引用取相同值。其他 `{名称}` 读取进程环境变量，缺失或为空时启动失败。模板开头的斜线会移除。
-- 对象键在创建时写入本地，重试和重启都沿用原值。**请自行保证唯一性**，尤其是同一时间段内按大小切出的多个文件。不会自动追加后缀。同名 PUT 可能覆盖已有对象。
-- 端点和对象键不能包含单独的 `.` 或 `..` 路径段，以免 curl 在签名前改写路径。文件名中的点不受影响。
-- 重启后使用当前端点和桶。切换目的地前应先排空旧队列。
+- Time placeholders use the UTC time when the collector creates the file. `{YYYY}` uses four digits. `{YY}`, `{MM}`, `{DD}`, `{HOUR}`, `{MINUTE}`, and `{SECOND}` use two digits each. Late logs go into the period when they arrive.
+- Each file gets one `{UUID}`. Repeated references in the same key use the same value. Other placeholders such as `{HOST_NAME}` read process environment variables. A missing or empty variable prevents startup. Leading slashes are stripped from the key.
+- **Make each key unique**, especially when size limits can split one time period into several files. The collector adds no suffix. Reusing a key can overwrite an existing object. The collector saves the key locally when it creates the file and reuses it across retries and restarts.
+- Avoid standalone `.` or `..` path segments in endpoints and keys. The collector rejects them because curl could rewrite the path before signing. Dots in filenames are fine.
+- After a restart, queued files use the currently configured endpoint and bucket. Drain the queue before changing destinations.
 
-## 收集与故障行为
+## Log handling and recovery
 
-- 支持 [Fluent Forward v1](https://github.com/fluent/fluentd/wiki/Forward-Protocol-Specification-v1) 的 Message、Forward、PackedForward 和 gzip CompressedPackedForward，以及整数时间和 EventTime。所有 tag 共用一个文件。保留 `log` 的原始字节，缺少换行时补一个 LF。缺少字符串或二进制 `log` 的帧会报错并断开连接。
-- 仅接收无认证的明文 TCP，勿暴露给不可信网络。最多 64 个连接。单帧和解压后的批次分别限制为 16 MiB，每批最多 100000 条记录。
-- 收到 `chunk` 时，写入并刷新本地压缩流后回复 ACK。没有 ACK 请求时约每秒刷新一次。ACK 不保证断电后可恢复，也不代表已经上传。发送端重试可能产生重复日志。
-- 每条记录写完后检查大小，单条日志和 gzip 尾部可能使实际大小略超阈值。请为存储后端的单次 PUT 限制预留空间。即使没有新日志也会按时关闭当前文件，空闲时不创建新文件。
-- 上传线程直接从磁盘读取文件。连接超时 10 秒，单次请求最长 300 秒。失败后按 1、2、4 秒逐步退避，最长 60 秒，持续重试。只有传输成功且 HTTP 返回 2xx 才清理已上传文件。队列满时优先接收新日志，删除最老的文件并输出告警。已经开始的 PUT 仍可能完成。
-- 收到 SIGTERM 或 SIGINT 时关闭当前文件，剩余队列留到下次启动。每个 `file-*` 目录包含对象键 `key` 和 `active.gz` 或 `ready.gz`。意外退出后尝试重新压缩可读取的完整行，丢弃末尾残行。恢复过程需要额外临时磁盘空间。遇到本地 I/O 错误会退出并保留现场，建议配合持久卷和自动重启。
+- **Input.** The collector supports [Fluent Forward v1](https://github.com/fluent/fluentd/wiki/Forward-Protocol-Specification-v1) Message, Forward, PackedForward, and gzip CompressedPackedForward frames, with integer or EventTime timestamps. All tags share one file. The collector preserves the bytes of each `log` value and appends an LF if needed. A missing `log` field or a value other than a string or binary data causes an error and closes the connection.
+- **Network and limits.** The listener accepts unauthenticated plaintext TCP. Keep it off untrusted networks. It allows up to 64 connections. Each frame and each decompressed batch has a separate 16 MiB limit. A batch can contain up to 100,000 records.
+- **Acknowledgments.** If the sender supplies a `chunk` ID, the collector sends an ACK after writing and flushing the local gzip stream. Otherwise, it flushes about once a second. An ACK guarantees neither recovery after power loss nor delivery to S3. Sender retries can produce duplicate logs.
+- **Rotation.** The collector checks file size after each record. Allow room below the storage provider’s single-PUT limit for the final record and gzip trailer. Time-based rotation closes the active file even if no new logs arrive. The collector creates no files while idle.
+- **Uploads and retries.** The uploader reads directly from disk. The connection timeout is 10 seconds and the overall request timeout is 300 seconds. Retries continue indefinitely, starting at 1 second and doubling up to 60 seconds. A successful transfer with an HTTP 2xx response clears the uploaded file. When the queue fills up, the collector deletes the oldest file and logs a warning to make room for new logs. A PUT already in progress may still finish.
+- **Shutdown and recovery.** On SIGTERM or SIGINT, the collector closes the active file and leaves pending files for the next start. Each `file-*` directory contains the object key in `key` and either `active.gz` or `ready.gz`. After a crash, the collector tries to recompress complete, readable lines and discards any trailing partial line. Recovery requires extra temporary disk space. Local I/O errors cause the process to exit and leave files in place. Use a persistent volume and automatic restarts.
 
-## 构建、测试和发布
+## Build, test, and publish
 
-使用 Rust 1.89+ 和系统 zlib。在 Debian 上安装 `zlib1g-dev`，运行时需要支持 [AWS SigV4](https://curl.se/libcurl/c/CURLOPT_AWS_SIGV4.html) 的 curl 和 CA 证书。Dockerfile 已安装这些依赖。
+Build with Rust 1.89+ and system zlib. On Debian, install `zlib1g-dev`. At runtime, install CA certificates and a version of curl that supports [AWS SigV4](https://curl.se/libcurl/c/CURLOPT_AWS_SIGV4.html). The Dockerfile installs these dependencies.
 
 ```sh
 cargo fmt --check
@@ -107,11 +119,11 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-Linux Docker 端到端测试使用本机模拟 S3，检查 Docker 日志驱动、ACK、gzip 内容、签名、失败重试、删除和重启续传。
+The Linux Docker end-to-end test uses a local mock S3 server. It checks the Docker logging driver, ACKs, gzip contents, request signing, retries, file deletion, and upload recovery after a restart.
 
 ```sh
 docker build -t fluentd-s3:test .
 python3 tests/e2e.py
 ```
 
-[GitHub Actions](.github/workflows/image.yml) 仅在发布 GitHub Release 时运行。测试通过后，工作流使用 `GITHUB_TOKEN` 将 `linux/amd64` 和 `linux/arm64` 镜像推送到 `ghcr.io/talrasha007/fluentd-s3`，标签为 Release 的 Git 标签和 `latest`。
+The [GitHub Actions workflow](.github/workflows/image.yml) runs only when a GitHub Release is published. After tests pass, it uses `GITHUB_TOKEN` to push `linux/amd64` and `linux/arm64` images to `ghcr.io/talrasha007/fluentd-s3`, tagged with the release’s Git tag and `latest`.
