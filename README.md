@@ -4,9 +4,9 @@ English | [简体中文](README_CN.md)
 
 A lightweight Rust service that collects logs from Docker’s `fluentd` logging driver, compresses them with gzip, and uploads them to S3.
 
-**Low memory use under load.** In a local stress test with uploads paused, fluentd-s3 processed one million 1 KiB log messages and filled the default eight-file queue. The queue used **less than 2 KiB of memory**. Compressed logs stay on disk, so the queue holds only file paths and S3 object keys.
+**Low memory use under load.** In a local stress test with uploads paused, fluentd-s3 processed one million 1 KiB log messages and filled the default eight-file queue. The process used **only a few MB of memory**. Compressed logs stay on disk, so the queue holds only file paths and S3 object keys.
 
-> The test ran on macOS ARM64 with the example key template and simulated hourly rotation. The queue structure and its storage for entries, paths, and keys totaled 1,624 bytes. This measures queue metadata only. Total process memory also includes gzip buffers, network connections, and log batches in progress.
+> The test ran on macOS ARM64 with the example key template and simulated hourly rotation. Actual memory use varies with the number of concurrent connections and the size of log batches.
 
 The service streams each record’s `log` field into a local gzip file. It closes the file when it reaches the compressed size limit or the next UTC rotation boundary. A dedicated thread uploads files in order, using one PutObject request per file and retrying the entire file on failure.
 
